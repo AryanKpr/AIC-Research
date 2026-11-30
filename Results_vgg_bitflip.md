@@ -20,7 +20,7 @@ more sensitive than Fashion-MNIST at almost every bit.
 |---|---|---|
 | Network | small VGG (spec table), 288,170 parameters | small VGG, 288,746 parameters |
 | Weights file SHA-256 | `41bb17a5…765d` | `a60d257c…a288` |
-| Fault-free FP16 test accuracy | TODO (from `logs/train_vgg_fmnist.json`) | 89.37% |
+| Fault-free FP16 test accuracy | 93.76%| 89.37% |
 | GPU for the campaign | Tesla T4 | Tesla T4 |
 
 Each network was trained once and frozen. Every campaign loads it through `load_trained()`, which
