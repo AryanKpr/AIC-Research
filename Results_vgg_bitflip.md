@@ -80,7 +80,7 @@ Percentages with 95% Wilson intervals.
 | 1 | mantissa | 35.0 [31.6, 38.6] | 0.0 [0.0, 0.5] | 3.7 [2.5, 5.4] | 0.0 [0.0, 0.5] |
 | 0 | mantissa | 29.0 [25.8, 32.5] | 0.0 [0.0, 0.5] | 3.4 [2.3, 5.1] | 0.0 [0.0, 0.5] |
 
-![VGG per bit, Fashion-MNIST vs CIFAR-10](../figures/vgg_compare_run1.png)
+![VGG per bit, Fashion-MNIST vs CIFAR-10](figures/vgg_compare_run1.png)
 
 ### How severe are the SDCs?
 
@@ -126,8 +126,8 @@ Share of faults that failed (SDC or non-finite), by layer and bit field, in %
 | conv6 | 52.0 | 65.6 | 3.4 | 32.0 | 51.2 | 0.3 |
 | fc | 97.0 | 97.0 | 28.0 | 65.0 | 67.4 | 11.2 |
 
-![CIFAR-10 heatmap](../figures/vgg_cifar10_run1_heatmap.png)
-![Fashion-MNIST heatmap](../figures/vgg_fmnist_run1_heatmap.png)
+![CIFAR-10 heatmap](figures/vgg_cifar10_run1_heatmap.png)
+![Fashion-MNIST heatmap](figures/vgg_fmnist_run1_heatmap.png)
 
 Per-layer plots with intervals: `figures/vgg_cifar10_run1_layers.png`,
 `figures/vgg_fmnist_run1_layers.png`. Per-layer, per-bit tables:
