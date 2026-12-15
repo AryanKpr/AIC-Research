@@ -1,21 +1,21 @@
-## Week 2: small VGG on Fashion-MNIST and CIFAR-10
+# Week 2: small VGG on Fashion-MNIST and CIFAR-10
 
 Our team uses the small VGG-style network: three stages of two 3×3 convolutions
 (32, 64, 128 filters), each followed by batch normalization and ReLU, with 2×2 max-pooling
 after the first two stages, then global average pooling and a linear layer 128 → 10.
 Over 99% of its weights are in convolutions.
 
-### Seeds
+## Seeds
 Same master seed (20261104). Week 2 adds two roles, keyed by (role, architecture, dataset):
 role 4 is the training seed (initial weights and batch order), role 5 the sampling seed for
 the fault element draw. Roles 0–3 belong to the week 1 MLP and are unchanged.
 
-### Reproducibility
+## Reproducibility
 GPU training is not bit-for-bit repeatable, so each network was trained once. The saved
 weights and their SHA-256 are the reference; later scripts load them through
 `load_trained()`, which refuses a file whose hash has changed. Weights are kept outside git.
 
-### Trained networks
+## Trained networks
 | | Fashion-MNIST | CIFAR-10 |
 |---|---|---|
 | Input | 1 × 28 × 28 | 3 × 32 × 32 |
@@ -36,7 +36,7 @@ Trained at commits `5672a0b` (Fashion-MNIST) and `940cbc0` (CIFAR-10).
 Each network was retrained once after the first weights were lost: Fashion-MNIST on Nov 19
 and CIFAR-10 on Nov 22. The hashes above are the current reference.
 
-### Reproduce
+## Reproduce
 ```bash
 python src/train_cnn.py vgg fmnist
 python src/train_cnn.py vgg cifar10

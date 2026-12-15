@@ -1,44 +1,77 @@
-# Bit-Flip Fault Injection in an FP16 MNIST MLP
+# Bit-flip faults in neural networks
 
-## Research questions
-RQ1 (required). Under randomly chosen persistent single-bit FP16 weight faults, how do the
-text encoder, UNet blocks and VAE decoder differ in their rates of human-validated semantic
-change and visual corruption?
-RQ2 (extension). With the same model and sampler, do more denoising steps reduce the effect
-of a transient fault injected at the same noise level and size?
-RQ3 (scale check). Do conclusions from a small model hold for full Stable Diffusion 1.5?
+AIC R&D project in the Digital System Design, Test, Verification and Fault Tolerance Research
+Group (UC Davis). We inject single-bit faults into the stored weights of neural networks and
+measure when they are masked, cause silent data corruption (SDC) or produce inf/NaN outputs.
+The small networks here build and test the method for the main study on diffusion models.
 
-This repository contains the pilot on an MNIST MLP, which builds and tests the fault
-injection method for these questions.
+## Research questions (main study)
+- **RQ1.** Under randomly chosen persistent single-bit FP16 weight faults, how do the text
+  encoder, UNet blocks and VAE decoder differ in their rates of human-validated semantic change
+  and visual corruption?
+- **RQ2.** With the same model and sampler, do more denoising steps reduce the effect of a
+  transient fault injected at the same noise level and size?
+- **RQ3.** Do conclusions from a small model hold for full Stable Diffusion 1.5?
 
-## Master seed
-`20261104`. All randomness is derived from it with NumPy's `SeedSequence`, one stream per
-purpose: spawn key 0 for training, 1 for the single-weight walk-through, 2 and 3 for
-sampling the two weight matrices.
+## Progress
+| Week | Work | Write-up | Notebook |
+|---|---|---|---|
+| 1 | Fault injection on an FP16 MLP (MNIST), 4,800 faults | [docs/week1_mlp.md](docs/week1_mlp.md) | `notebooks/week1_mlp.ipynb` |
+| 2 | Small VGG trained on Fashion-MNIST and CIFAR-10, frozen and hashed | [docs/week2_training.md](docs/week2_training.md) | `notebooks/week2_train.ipynb` |
+| 3 | VGG fault campaigns by bit and by layer, 11,200 faults per dataset | [docs/week3_vgg_results.md](docs/week3_vgg_results.md) | `notebooks/week3_campaign.ipynb` |
+| — | Fact sheet: datasets, networks, weight sizes, exponent bits | [docs/datasets.md](docs/datasets.md) | — |
 
-## Library versions
-Python on Google Colab with a Tesla T4 GPU:
+## Repository layout
 ```
-torch==2.11.0+cu130
-torchvision==0.26.0+cu130
-numpy==2.4.6
-pandas==2.2.3
-matplotlib==3.10.0
+docs/        write-ups, one per week, and the dataset fact sheet
+src/         all code (run from the repo root: python src/<script>.py)
+logs/        raw results (one row per fault), summaries and run metadata (JSON)
+configs/     the sampled fault elements for each campaign
+figures/     plots made by the analysis scripts
+notebooks/   the Colab notebooks that ran each week
 ```
-These are pinned in `requirements.txt`.
 
-## Reproduce the tables
-On Google Colab with a GPU runtime (Runtime → Change runtime type → T4 GPU):
+| Script | Week | Purpose |
+|---|---|---|
+| `common.py`, `train.py`, `test_flip.py`, `step4.py`, `campaign.py`, `analyze.py` | 1 | MLP: train, test the flip, one-weight walk-through, campaign, per-bit analysis |
+| `seeds.py`, `models.py`, `data.py`, `train_cnn.py`, `check_cnn.py` | 2 | CNNs: seeds, architectures, datasets, train once, verify the saved weights |
+| `faults.py`, `campaign_cnn.py`, `analyze_cnn.py` | 3 | CNN campaign and per-bit / per-layer analysis |
+| `dataset_info.py` | 3 | Writes `docs/datasets.md` |
+
+## Reproducibility
+- **Master seed `20261104`.** Every random choice comes from it through NumPy `SeedSequence`,
+  one stream per purpose. Roles 0–3: week 1 MLP (training, step 4, two matrices). Role 4:
+  CNN training seed. Role 5: CNN fault-element draw, one stream per layer.
+- **Frozen weights.** GPU training is not bit-for-bit repeatable, so each CNN was trained once.
+  Every script loads the weights through `load_trained()`, which refuses a file whose SHA-256
+  differs from the training log.
+
+  | Network | File | SHA-256 |
+  |---|---|---|
+  | VGG, Fashion-MNIST | `models/vgg_fmnist_fp32.pt` | `41bb17a5b5bc26b5cbcbcb3e80a9d43c807d05c8adf7425b284a171d8056765d` |
+  | VGG, CIFAR-10 | `models/vgg_cifar10_fp32.pt` | `a60d257c4d2e68ac4531edc44b66eb6351f1d6a93ff80edd132141f4fba4a288` |
+
+  The weight files are not in git (they are on the team's Google Drive, folder `aic_models`).
+  Copy them into `models/` before running anything from week 2 on.
+- **Environment.** Google Colab, Tesla T4 GPU, versions pinned in `requirements.txt`
+  (week 1 ran on torch 2.11.0; see its write-up). Run every campaign and its rerun on the
+  same GPU type.
+
+## Quick start (Colab, T4 GPU)
 ```bash
-git clone https://github.com/AryanKpr/AIC-Research.git && cd AIC-Research && pip install -r requirements.txt && python src/train.py && python src/test_flip.py && python src/step4.py && python src/campaign.py run1 && python src/analyze.py run1
+git clone https://github.com/AryanKpr/AIC-Research.git && cd AIC-Research
+# copy the two .pt files from Drive into models/, then:
+python src/check_cnn.py                    # both lines must say "SHA ok"
+python src/dataset_info.py                 # regenerates docs/datasets.md
+python src/analyze_cnn.py vgg cifar10 run1 # regenerates week 3 tables and figures
 ```
-This produces the 16-bit walk-through table (`logs/step4.csv`), the campaign results
-(`logs/campaign_run1.csv`) and the per-bit summary with Wilson intervals
-(`logs/summary_run1.csv`). The results were produced at commit
-`7f44b71fe95e513da97a68f9e002175ce532a855`.
+Each write-up lists the commands that reproduce its own results.
 
+## Working conventions
+- `git pull` before you start; one person edits a given file at a time.
+- Commit messages say what changed (for example "Week 3: per-layer heatmaps"), not "updates".
+- Never commit `.pt` files, datasets or tokens. Clear notebook outputs that show a token.
+- New weeks go in `docs/weekN_<topic>.md` and `notebooks/weekN_<topic>.ipynb`.
 
 ## Team
-Aryan Kapoor
-
-Jai Totla
+Aryan Kapoor, Jai Totla. Mentor: Parnian Kamran. PI: Prof. Hussain Al-Asaad.
