@@ -137,8 +137,7 @@ Per-layer plots with intervals: `figures/vgg_cifar10_run1_layers.png`,
 
 **1. Exponent bit 14 fails almost every time, but mostly silently.** It changed predictions in
 100% (CIFAR-10) and 99.6% (Fashion-MNIST) of faults, and 97–98% changed 5 or more. Only 4.0% and
-3.0% gave inf or NaN, against 25.7% in the week 1 MLP. *Likely reason (to verify with a weight
-histogram):* weight decay keeps VGG weights small, and a bit-14 flip only produces inf or NaN
+3.0% gave inf or NaN, against 25.7% in the week 1 MLP. *Reason (verified in datasets.md):* weight decay keeps VGG weights small, and a bit-14 flip only produces inf or NaN
 directly when |w| ≥ 1; smaller weights become large but finite, and batch normalization and
 pooling pass them on as wrong values rather than overflow.
 
@@ -164,6 +163,30 @@ scores directly, sits in between.
 nearly every bit and every layer (for example bit 9: 81% vs 50%). This fits the harder task having
 narrower decision margins, and the larger number of borderline test images (14 vs 9).
 
+### Verified by the fact sheet
+
+The explanations above were checked against the frozen weights and the fault-free outputs
+([datasets.md](datasets.md)):
+
+- **Bit 14 rarely gives inf/NaN.** Bit 14 is 0 in every weight of both networks, so every
+  flip multiplies a weight by 65,536. No Fashion-MNIST weight and only 3 CIFAR-10 weights
+  (all in fc) have |w| ≥ 1, the only case where the flip itself gives inf. The largest
+  fault-free output is 20.0 / 28.4, far below the FP16 maximum of 65,504, so inf/NaN appears
+  only when an inflated weight overflows a sum downstream. fc has the largest typical weights
+  (median 0.12 / 0.19), which fits its having the most non-finite faults (8% / 16%).
+- **Bit 12 is worse than bit 13.** In conv2–conv5, bit 13 is 1 in 77–90% of weights, so a
+  flip usually divides the weight by 256, while bit 12 is 1 in only 13–21%, so a flip usually
+  multiplies it by 16. In conv6, whose weights are smaller (median 0.007 / 0.011), bit 13 is 1
+  in only 46% / 62% of weights, yet conv6 stays the most robust layer because each output sums
+  1,152 inputs.
+- **CIFAR-10 is more sensitive.** Its median top-2 output gap is 5.74 against 7.75 for
+  Fashion-MNIST, and it has about twice as many near-tied test images (92 vs 52 with a gap
+  below 0.1; 489 vs 244 below 0.5), so small weight changes tip more predictions.
+
+The fact sheet counts 13 CIFAR-10 test images with a gap below 0.01, against 14 when measured
+during the campaign. Both runs used a Tesla T4 and the same weights, so the difference most
+likely comes from a GPU software update between the two runs. It does not change any finding.
+
 ## 7. Limitations
 
 - One trained network per dataset; results may vary between training runs.
@@ -172,7 +195,7 @@ narrower decision margins, and the larger number of borderline test images (14 v
 - n = 100 per layer and bit gives intervals of up to about ±10 percentage points per cell.
 - Batch normalization parameters and statistics were not faulted.
 - "Any prediction changed" is very sensitive; the ≥ 5 threshold is a first choice.
-- The weight-size and fan-in explanations are hypotheses, not yet tested.
+- The weight-size and margin explanations are checked against the weights and outputs (see above); the fan-in explanation is not yet tested directly.
 
 ## 8. Open questions
 
