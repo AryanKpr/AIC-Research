@@ -19,6 +19,7 @@ The small networks here build and test the method for the main study on diffusio
 | 1 | Fault injection on an FP16 MLP (MNIST), 4,800 faults | [docs/week1_mlp.md](docs/week1_mlp.md) | `notebooks/week1_mlp.ipynb` |
 | 2 | Small VGG trained on Fashion-MNIST and CIFAR-10, frozen and hashed | [docs/week2_training.md](docs/week2_training.md) | `notebooks/week2_train.ipynb` |
 | 3 | VGG fault campaigns by bit and by layer, 11,200 faults per dataset | [docs/week3_vgg_results.md](docs/week3_vgg_results.md) | `notebooks/week3_campaign.ipynb` |
+| 4 | Rerun saving which predictions change; graded SDC rates, borderline images, stored-bit split | [docs/week4_results.md](docs/week4_results.md), [tables](docs/week4_tables_run3.md) | `notebooks/week4_changed_images.ipynb` |
 | — | Fact sheet: datasets, networks, weight sizes, exponent bits | [docs/datasets.md](docs/datasets.md) | — |
 
 ## Repository layout
@@ -37,6 +38,7 @@ notebooks/   the Colab notebooks that ran each week
 | `seeds.py`, `models.py`, `data.py`, `train_cnn.py`, `check_cnn.py` | 2 | CNNs: seeds, architectures, datasets, train once, verify the saved weights |
 | `faults.py`, `campaign_cnn.py`, `analyze_cnn.py` | 3 | CNN campaign and per-bit / per-layer analysis |
 | `dataset_info.py` | 3 | Writes `docs/datasets.md` |
+| `flips.py`, `analyze_week4.py` | 4 | Stores and loads the changed-image indices; graded SDC tables and figure |
 
 ## Reproducibility
 - **Master seed `20261104`.** Every random choice comes from it through NumPy `SeedSequence`,
@@ -54,8 +56,10 @@ notebooks/   the Colab notebooks that ran each week
   The weight files are not in git (they are on the team's Google Drive, folder `aic_models`).
   Copy them into `models/` before running anything from week 2 on.
 - **Environment.** Google Colab, Tesla T4 GPU, versions pinned in `requirements.txt`
-  (week 1 ran on torch 2.11.0; see its write-up). Run every campaign and its rerun on the
-  same GPU type.
+  (week 1 ran on torch 2.11.0; see its write-up). Reruns are identical within one Colab setup.
+  A later session with the same GPU type and versions can change near-tied predictions, so
+  compare campaigns with SDC ≥ 10 rather than SDC ≥ 1
+  ([week 4](docs/week4_results.md), section 7).
 
 ## Quick start (Colab, T4 GPU)
 ```bash
@@ -64,6 +68,7 @@ git clone https://github.com/AryanKpr/AIC-Research.git && cd AIC-Research
 python src/check_cnn.py                    # both lines must say "SHA ok"
 python src/dataset_info.py                 # regenerates docs/datasets.md
 python src/analyze_cnn.py vgg cifar10 run1 # regenerates week 3 tables and figures
+python src/analyze_week4.py run3           # regenerates week 4 tables and figure
 ```
 Each write-up lists the commands that reproduce its own results.
 

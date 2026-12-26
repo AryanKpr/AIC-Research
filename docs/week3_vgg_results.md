@@ -12,6 +12,10 @@ counting only faults that change 5 or more predictions, mantissa bits 0–3 are 
 convolution is by far the most fragile layer and the last convolution the most robust. CIFAR-10 is
 more sensitive than Fashion-MNIST at almost every bit.
 
+*Corrected in week 4: the reason in finding 1, the layers with the most non-finite faults, and how far
+the reproducibility check reaches. The measured tables are unchanged. Graded SDC rates and a later
+rerun are in [week4_results.md](week4_results.md).*
+
 ---
 
 ## 1. Setup
@@ -52,10 +56,15 @@ refuses a file whose SHA-256 does not match the training record.
 | A flip changes the real network (sanity check on conv6, bit 14) | passed |
 | Every restore exact (SHA-256 after each of 22,400 faults) | passed |
 | Fault-free network gives identical outputs over 5 evaluations | identical, both datasets |
-| Full CIFAR-10 campaign run twice on the same GPU type | **identical files**, SHA-256 `484f00d5…afbde6` |
+| Full CIFAR-10 campaign run twice in the same Colab setup | **identical files**, SHA-256 `484f00d5…afbde6` |
 
 The two CIFAR-10 runs recorded different commits (`ecd7cdc` and `1395b56`); the only file changed
 between them was the analysis script, which does not affect the campaign.
+
+This check shows that the campaign repeats exactly **within one Colab setup**. A rerun in a later
+session (`run3`, same GPU type and library versions) gave slightly different results: "any change"
+rates moved by up to 10 percentage points in the low mantissa bits, while rates for 10 or more
+changed predictions moved by at most 1 point. See [week4_results.md](week4_results.md), section 7.
 
 ## 4. Results by bit (all layers pooled, n = 700 per bit)
 
@@ -137,15 +146,15 @@ Per-layer plots with intervals: `figures/vgg_cifar10_run1_layers.png`,
 
 **1. Exponent bit 14 fails almost every time, but mostly silently.** It changed predictions in
 100% (CIFAR-10) and 99.6% (Fashion-MNIST) of faults, and 97–98% changed 5 or more. Only 4.0% and
-3.0% gave inf or NaN, against 25.7% in the week 1 MLP. *Reason (verified in datasets.md):* weight decay keeps VGG weights small, and a bit-14 flip only produces inf or NaN
-directly when |w| ≥ 1; smaller weights become large but finite, and batch normalization and
-pooling pass them on as wrong values rather than overflow.
+3.0% gave inf or NaN, against 25.7% in the week 1 MLP. *Reason (verified in datasets.md):* a bit-14
+flip only produces inf or NaN directly when |w| ≥ 1, and almost no weight is that large; smaller
+weights become large but finite. *Not tested:* whether weight decay is why the weights are small.
 
 **2. Sign and lower exponent flips are much more damaging than in the MLP.** On CIFAR-10, bits 15
 and 13–10 changed predictions in 88–95% of faults (MLP: 50% for the sign bit, 38–73% for bits 13–10). Under the ≥ 5 threshold, bit 12 is again worse than
-bits 13 and 11 (79% vs 61% and 60% on CIFAR-10), the same ordering seen in the MLP; *likely reason:*
-for typical weights bit 12 is 0 (a flip multiplies by 16) while bit 13 is often 1 (a flip divides
-by 256).
+bits 13 and 11 (79% vs 61% and 60% on CIFAR-10), the same ordering seen in the MLP. *Reason
+(tested in [week 4](week4_results.md), section 6):* bit 12 is usually 0, so a flip multiplies the
+weight by 16, while bit 13 is usually 1, so a flip divides it by 256.
 
 **3. Mantissa flips cause small, borderline changes.** Under "any prediction changed", mantissa
 SDC stays high (29% at bit 0 on CIFAR-10), but these faults change only 1–3 predictions. Counting
@@ -170,22 +179,24 @@ The explanations above were checked against the frozen weights and the fault-fre
 
 - **Bit 14 rarely gives inf/NaN.** Bit 14 is 0 in every weight of both networks, so every
   flip multiplies a weight by 65,536. No Fashion-MNIST weight and only 3 CIFAR-10 weights
-  (all in fc) have |w| ≥ 1, the only case where the flip itself gives inf. The largest
-  fault-free output is 20.0 / 28.4, far below the FP16 maximum of 65,504, so inf/NaN appears
-  only when an inflated weight overflows a sum downstream. fc has the largest typical weights
-  (median 0.12 / 0.19), which fits its having the most non-finite faults (8% / 16%).
+  (all in fc) have |w| ≥ 1, the only case where the flip itself gives inf. No sampled weight
+  reached 1, so every inf/NaN in this campaign came from an inflated weight overflowing a sum
+  downstream. The non-finite faults are mostly in the two layers with the largest typical
+  weights, conv1 and fc: of 100 bit-14 faults per layer, fc had 16 on CIFAR-10 (conv1: 1), and
+  conv1 had 9 and fc 8 on Fashion-MNIST.
 - **Bit 12 is worse than bit 13.** In conv2–conv5, bit 13 is 1 in 77–90% of weights, so a
   flip usually divides the weight by 256, while bit 12 is 1 in only 13–21%, so a flip usually
   multiplies it by 16. In conv6, whose weights are smaller (median 0.007 / 0.011), bit 13 is 1
-  in only 46% / 62% of weights, yet conv6 stays the most robust layer because each output sums
-  1,152 inputs.
+  in only 46% / 62% of weights, yet conv6 stays the most robust layer. Its large fan-in (each
+  output sums 1,152 inputs) is a likely reason, not yet tested.
 - **CIFAR-10 is more sensitive.** Its median top-2 output gap is 5.74 against 7.75 for
   Fashion-MNIST, and it has about twice as many near-tied test images (92 vs 52 with a gap
   below 0.1; 489 vs 244 below 0.5), so small weight changes tip more predictions.
 
 The fact sheet counts 13 CIFAR-10 test images with a gap below 0.01, against 14 when measured
-during the campaign. Both runs used a Tesla T4 and the same weights, so the difference most
-likely comes from a GPU software update between the two runs. It does not change any finding.
+during the campaign. Both used a Tesla T4 and the same weights. Week 4 found the same kind of
+difference between Colab sessions and ruled out the campaign code; the exact cause is not known.
+It does not change any finding.
 
 ## 7. Limitations
 
@@ -208,8 +219,8 @@ likely comes from a GPU software update between the two runs. It does not change
 
 ```bash
 python src/check_cnn.py                         # verifies both weight files by SHA-256
-python src/campaign_cnn.py vgg cifar10 run1
-python src/campaign_cnn.py vgg fmnist run1
+python src/campaign_cnn.py vgg cifar10 run4     # a new tag: run1 is in logs/ and is never overwritten
+python src/campaign_cnn.py vgg fmnist run4
 python src/analyze_cnn.py vgg cifar10 run1
 python src/analyze_cnn.py vgg fmnist run1
 ```
