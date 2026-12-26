@@ -6,13 +6,18 @@ Usage:
     python src/campaign_cnn.py vgg cifar10 run1 --bn       # also fault batch-norm tensors
     python src/campaign_cnn.py vgg cifar10 test --n 2      # quick pipeline test
 
-If Colab disconnects, run the SAME command again: finished faults are skipped and the run
-continues where it stopped, so the final file is the same as an uninterrupted run.
+Writes logs/campaign_<name>_<tag>.csv (one row per fault, same format as run1 and run2) and
+logs/flips_<name>_<tag>.npz (for every fault, the indices of the test images whose prediction
+changed and the class they changed to; format and loader in flips.py).
+
+If the run is interrupted, run the SAME command again. Results are saved in blocks of 10
+elements in logs/partial_*/, finished blocks are skipped, and the two final files are put
+together at the end, so they are the same as after an uninterrupted run.
 """
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
-import argparse, csv, json, subprocess, sys, time, zlib
+import argparse, csv, hashlib, json, shutil, subprocess, sys, time, zlib
 import numpy as np
 import torch, torch.nn as nn, torchvision
 from numpy.random import SeedSequence, default_rng
@@ -20,6 +25,7 @@ from numpy.random import SeedSequence, default_rng
 from check_cnn import load_trained
 from data import ROOT, EVAL_BATCH, test_tensors
 from faults import flip_bit, restore, fingerprint, bit_field, nbits
+from flips import NONFINITE, csv_path, npz_path, pack
 from seeds import MASTER, ROLE_SAMPLE, ARCH_IDS, DATA_IDS
 
 torch.backends.cudnn.deterministic = True
@@ -33,6 +39,9 @@ ap.add_argument("--bn", action="store_true", help="also fault batch-norm gamma, 
 args = ap.parse_args()
 assert torch.cuda.is_available(), "Use a GPU runtime"
 name = f"{args.arch}_{args.data}"
+final_csv, final_npz = csv_path(name, args.tag), npz_path(name, args.tag)
+if os.path.exists(final_csv):
+    sys.exit(f"{final_csv} already exists. Use a new tag; finished campaigns are never overwritten.")
 
 model, meta = load_trained(args.arch, args.data, torch.float16)   # refuses a file with the wrong SHA-256
 
@@ -79,14 +88,17 @@ X, y = X.to("cuda", torch.float16), y.to("cuda")
 
 @torch.no_grad()
 def evaluate():
+    """Outputs and predictions of all test images, and which images have inf or NaN outputs."""
     out = torch.cat([model(X[i:i + EVAL_BATCH]) for i in range(0, len(X), EVAL_BATCH)])
-    return bool(torch.isfinite(out).all()), out.argmax(1)
+    return out, out.argmax(1), ~torch.isfinite(out).all(1)
 
 
-_, golden = evaluate()
+golden_out, golden, _ = evaluate()
+top2 = golden_out.float().topk(2, dim=1).values
+gap = (top2[:, 0] - top2[:, 1]).cpu().numpy()      # small gap = borderline image
 acc0 = (golden == y).float().mean().item()
 print(f"{name}: golden FP16 accuracy {acc0:.4f} (recorded at training: {meta['acc_fp16']:.4f})")
-if abs(acc0 - meta["acc_fp16"]) > 1e-9:
+if round(acc0, 4) != round(meta["acc_fp16"], 4):
     print("  NOTE: differs from the training record, probably a different GPU type. "
           "Results are still valid; both runs of this campaign must use the same GPU type.")
 
@@ -103,57 +115,96 @@ assert not torch.equal(before, after), "Flip did not change outputs: wrong tenso
 assert fingerprint(t0) == fp, "Restore failed in sanity check"
 print(f"Sanity check passed on {label0}: flip changes outputs, restore is exact")
 
-# ---------------- Campaign (resumable) ----------------
+# ---------------- Campaign, in blocks of 10 elements (resumable) ----------------
 FIELDS = ["layer", "tensor", "element", "bit", "field", "original_value", "new_value", "class", "accuracy", "changed"]
-os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
-csv_path = os.path.join(ROOT, "logs", f"campaign_{name}_{args.tag}.csv")
-done = set()
-if os.path.exists(csv_path):
-    with open(csv_path) as f:
-        done = {(r["layer"], int(r["element"]), int(r["bit"])) for r in csv.DictReader(f)}
-    print(f"Resuming: {len(done)} faults already in {csv_path}")
+BLOCK = 10
+part_dir = os.path.join(ROOT, "logs", f"partial_{name}_{args.tag}_n{args.n}{'_bn' if args.bn else ''}")
+os.makedirs(part_dir, exist_ok=True)
 
-total = sum(len(e) for e in elements.values()) * 16
-count, t_start = len(done), time.time()
-with open(csv_path, "a", newline="") as f:
+# A resumed run must see exactly the same fault-free outputs, or the two halves cannot be combined.
+session = {"golden_outputs_sha256": hashlib.sha256(golden_out.float().cpu().numpy().tobytes()).hexdigest(),
+           "device": torch.cuda.get_device_name(0), "torch": torch.__version__}
+session_path = os.path.join(part_dir, "session.json")
+if os.path.exists(session_path):
+    with open(session_path) as f:
+        started = json.load(f)
+    if started != session:
+        sys.exit(f"STOP: this session differs from the one that started the run.\n  then: {started}\n"
+                 f"  now:  {session}\nDelete {part_dir} and start again, or go back to the same GPU and versions.")
+else:
+    with open(session_path, "w") as f:
+        json.dump(session, f)
+
+
+def run_block(label, tname, t, block, fp):
+    rows, images, new_preds = [], [], []
+    flat = t.data.view(-1)
+    for idx in block:
+        orig = flat[idx].item()
+        for bit in range(nbits(t)):
+            old = flip_bit(t, idx, bit)
+            try:
+                new = flat[idx].item()
+                _, preds, bad = evaluate()
+            finally:
+                restore(t, idx, old)
+            if fingerprint(t) != fp:
+                sys.exit(f"STOP: restore failed at {label}[{idx}] bit {bit}")
+            finite = not bool(bad.any())
+            hit = ((preds != golden) | bad).nonzero().flatten()
+            hit_preds = torch.where(bad, torch.full_like(preds, NONFINITE), preds)[hit]
+            images.append(hit.cpu().numpy())
+            new_preds.append(hit_preds.cpu().numpy())
+            changed = len(hit)
+            cls = "non-finite" if not finite else ("SDC" if changed else "masked")
+            rows.append({
+                "layer": label, "tensor": tname, "element": idx, "bit": bit, "field": bit_field(bit, nbits(t)),
+                "original_value": repr(orig), "new_value": repr(new), "class": cls,
+                # argmax of NaN is arbitrary, so accuracy and changed are left blank for non-finite
+                "accuracy": f"{(preds == y).float().mean().item():.4f}" if finite else "",
+                "changed": changed if finite else "",
+            })
+    return rows, images, new_preds
+
+
+def part_path(label, k):
+    return os.path.join(part_dir, f"{label}_{k:04d}.npz")
+
+
+blocks = [(label, k, elements[label][k:k + BLOCK]) for label in targets for k in range(0, len(elements[label]), BLOCK)]
+total = sum(len(b) for _, _, b in blocks) * 16
+todo = [b for b in blocks if not os.path.exists(part_path(b[0], b[1]))]
+if len(todo) < len(blocks):
+    print(f"Resuming: {len(blocks) - len(todo)} of {len(blocks)} blocks already done")
+clean = {label: fingerprint(t) for label, (_, t) in targets.items()}
+t_start = time.time()
+for i, (label, k, block) in enumerate(todo, 1):
+    rows, images, new_preds = run_block(label, *targets[label], block, clean[label])
+    tmp = part_path(label, k) + ".tmp"
+    with open(tmp, "wb") as f:
+        np.savez_compressed(f, rows=json.dumps(rows), **pack(images, new_preds))
+    os.replace(tmp, part_path(label, k))          # a block file is either complete or absent
+    left = (time.time() - t_start) / i * (len(todo) - i) / 60
+    print(f"{label:6s} block {len(blocks) - len(todo) + i}/{len(blocks)}   ~{left:.0f} min left", flush=True)
+
+out, _, _ = evaluate()
+assert torch.equal(out, golden_out), "Model changed during the campaign"
+
+# ---------------- Put the blocks together ----------------
+rows, images, new_preds = [], [], []
+for label, k, _ in blocks:
+    z = np.load(part_path(label, k))
+    rows += json.loads(str(z["rows"]))
+    off, img, new = z["offsets"], z["image"], z["new_pred"]
+    images += [img[a:b] for a, b in zip(off[:-1], off[1:])]
+    new_preds += [new[a:b] for a, b in zip(off[:-1], off[1:])]
+assert len(rows) == len(images) == total
+np.savez_compressed(final_npz, **pack(images, new_preds), gap=gap,
+                    label=y.cpu().numpy().astype(np.int8), golden=golden.cpu().numpy().astype(np.int8))
+with open(final_csv, "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=FIELDS)
-    if not done:
-        writer.writeheader()
-    for label, (tname, t) in targets.items():
-        nb = nbits(t)
-        fp = fingerprint(t)
-        flat = t.data.view(-1)
-        for idx in elements[label]:
-            orig = flat[idx].item()
-            for bit in range(nb):
-                if (label, idx, bit) in done:
-                    continue
-                old = flip_bit(t, idx, bit)
-                try:
-                    new = flat[idx].item()
-                    finite, preds = evaluate()
-                finally:
-                    restore(t, idx, old)
-                if fingerprint(t) != fp:
-                    sys.exit(f"STOP: restore failed at {label}[{idx}] bit {bit}")
-                changed = int((preds != golden).sum())
-                cls = "non-finite" if not finite else ("SDC" if changed else "masked")
-                writer.writerow({
-                    "layer": label, "tensor": tname, "element": idx, "bit": bit, "field": bit_field(bit, nb),
-                    "original_value": repr(orig), "new_value": repr(new), "class": cls,
-                    # argmax of NaN is arbitrary, so accuracy and changed are left blank for non-finite
-                    "accuracy": f"{(preds == y).float().mean().item():.4f}" if finite else "",
-                    "changed": changed if finite else "",
-                })
-                count += 1
-            f.flush()
-            new_done = count - len(done)
-            if new_done and new_done % (10 * nb) == 0:
-                rate = (time.time() - t_start) / new_done
-                print(f"{label:9s} {count}/{total} faults   ~{rate * (total - count) / 60:.0f} min left")
-
-_, preds = evaluate()
-assert torch.equal(preds, golden), "Model changed during the campaign"
+    writer.writeheader()
+    writer.writerows(rows)
 
 
 def git(*a):
@@ -168,11 +219,12 @@ with open(os.path.join(ROOT, "logs", f"campaign_{name}_{args.tag}_meta.json"), "
                "elements_per_layer": args.n, "batch_norm_targets": args.bn,
                "layers": {k: {"tensor": v[0], "numel": v[1].numel(), "sampled": len(elements[k])}
                           for k, v in targets.items()},
-               "golden_acc_fp16": acc0, "weights_sha256": meta["weights_sha256"],
+               "golden_acc_fp16": acc0, "golden_outputs_sha256": session["golden_outputs_sha256"], "weights_sha256": meta["weights_sha256"],
                "master_seed": MASTER, "sampling_role": ROLE_SAMPLE,
                "device": torch.cuda.get_device_name(0),
                "versions": {"torch": torch.__version__, "torchvision": torchvision.__version__,
                             "numpy": np.__version__, "cuda": torch.version.cuda},
                "commit": git("rev-parse", "HEAD"),
                "uncommitted_changes": git("status", "--porcelain", "--", "src") != ""}, f, indent=2)
-print(f"Done: {total} faults in {csv_path}")
+shutil.rmtree(part_dir)
+print(f"Done: {total} faults in {final_csv}\n      changed images in {final_npz}")
